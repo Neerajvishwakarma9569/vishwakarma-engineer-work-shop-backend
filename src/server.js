@@ -26,28 +26,43 @@ import returnRefundRoutes from './routes/returnRefundRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 
 const app = express();
-const allowedOrigins = (process.env.CLIENT_URL || "https://vishwakarma-engineer-work-shop-admin-git-main-neeraj-cb74.vercel.app,https://vishwakarma-engineer-work-shop-frontend-git-main-neeraj-cb74.vercel.app")
-  .split(',')
-  .map((origin) => origin.trim())
+
+const allowedOrigins = (
+  process.env.CLIENT_URL ||
+  "https://vishwakarma-engineer-work-shop-admin-git-main-neeraj-cb74.vercel.app,https://vishwakarma-engineer-work-shop-frontend-git-main-neeraj-cb74.vercel.app"
+)
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/$/, ""))
   .filter(Boolean);
-app.use(cors({
+
+const corsOptions = {
   origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) {
+    if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ""))) {
       return callback(null, true);
     }
 
     try {
       const requestUrl = new URL(origin);
-      if (['localhost', '127.0.0.1'].includes(requestUrl.hostname) &&
-        requestUrl.protocol === 'http:' &&
-        /^517[0-9]$/.test(requestUrl.port)) {
+
+      if (
+        ["localhost", "127.0.0.1"].includes(requestUrl.hostname) &&
+        requestUrl.protocol === "http:" &&
+        /^517[0-9]$/.test(requestUrl.port)
+      ) {
         return callback(null, true);
       }
-    } catch { }
+    } catch {}
 
-    return callback(new Error('Not allowed by CORS'));
+    console.log("Blocked CORS origin:", origin);
+    return callback(new Error("Not allowed by CORS"));
   },
-}));
+
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+};
+
+app.use(cors(corsOptions));
 app.use(express.json({ limit: '1mb' }));
 const uploadsDir = path.resolve(__dirname, '../uploads');
 app.use('/uploads', express.static(uploadsDir));
