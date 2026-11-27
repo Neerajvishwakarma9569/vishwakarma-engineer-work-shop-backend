@@ -26,7 +26,7 @@ import returnRefundRoutes from './routes/returnRefundRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 
 const app = express();
-const allowedOrigins = (process.env.CLIENT_URL || 'https://vishwakarma-engineer-work-shop-backend.onrender.com/api')
+const allowedOrigins = (process.env.CLIENT_URL || "https://vishwakarma-engineer-work-shop-admin-git-main-neeraj-cb74.vercel.app,https://vishwakarma-engineer-work-shop-frontend-git-main-neeraj-cb74.vercel.app")
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
