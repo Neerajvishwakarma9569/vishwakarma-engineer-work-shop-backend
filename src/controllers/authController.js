@@ -153,6 +153,7 @@ export async function login(req, res) {
       user.twoFactorOtpHash = otpHash;
       user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
       await user.save();
+      console.log(`[ADMIN 2FA CODE] Generated OTP: ${otp} for ${user.email}`);
 
       try {
         await sendTwoFactorOtpEmail(user.email, user.name, otp);
@@ -242,6 +243,7 @@ export async function resendTwoFactorOtp(req, res) {
     user.twoFactorOtpHash = otpHash;
     user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
     await user.save();
+    console.log(`[ADMIN 2FA CODE RESENT] Generated OTP: ${otp} for ${user.email}`);
 
     await sendTwoFactorOtpEmail(user.email, user.name, otp);
 

@@ -27,42 +27,89 @@ import notificationRoutes from './routes/notificationRoutes.js';
 
 const app = express();
 
-const allowedOrigins = (
-  process.env.CLIENT_URL ||
-  "https://vishwakarma-engineer-work-shop-admin-git-main-neeraj-cb74.vercel.app,https://vishwakarma-engineer-work-shop-frontend-git-main-neeraj-cb74.vercel.app"
-)
-  .split(",")
+const staticAllowedOrigins = [
+  "https://vishwakarma-engineer-work-shop-admin-git-main-neeraj-cb74.vercel.app",
+  "https://vishwakarma-engineer-work-shop-frontend-git-main-neeraj-cb74.vercel.app",
+  "https://vishwakarma-engineer-work-shop-admin.vercel.app",
+  "https://vishwakarma-engineer-work-shop-frontend.vercel.app",
+];
+
+const envOrigins = [process.env.CLIENT_URL, process.env.ADMIN_URL]
+  .filter(Boolean)
+  .flatMap((urlStr) => urlStr.split(","))
   .map((origin) => origin.trim().replace(/\/$/, ""))
   .filter(Boolean);
 
-const corsOptions = {
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ""))) {
-      return callback(null, true);
+const allowedOriginsSet = new Set([...staticAllowedOrigins, ...envOrigins]);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true; // allow mobile apps, curl, server-to-server
+  const cleanOrigin = origin.trim().replace(/\/$/, "");
+
+  // 1. Direct match in allowed list
+  if (allowedOriginsSet.has(cleanOrigin)) return true;
+
+  try {
+    const requestUrl = new URL(cleanOrigin);
+    const hostname = requestUrl.hostname.toLowerCase();
+
+    // 2. Localhost & 127.0.0.1 on ANY port
+    if (hostname === "localhost" || hostname === "127.0.0.1") {
+      return true;
     }
 
-    try {
-      const requestUrl = new URL(origin);
+    // 3. ANY Vercel deployment (preview branches, production, custom Vercel subdomains)
+    if (hostname.endsWith(".vercel.app")) {
+      return true;
+    }
 
-      if (
-        ["localhost", "127.0.0.1"].includes(requestUrl.hostname) &&
-        requestUrl.protocol === "http:" &&
-        /^517[0-9]$/.test(requestUrl.port)
-      ) {
-        return callback(null, true);
-      }
-    } catch {}
+    // 4. ANY Render deployment
+    if (hostname.endsWith(".onrender.com")) {
+      return true;
+    }
+  } catch (err) {
+    return false;
+  }
 
-    console.log("Blocked CORS origin:", origin);
-    return callback(new Error("Not allowed by CORS"));
+  return false;
+}
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (isAllowedOrigin(origin)) {
+      return callback(null, true);
+    }
+    console.warn("Blocked CORS origin:", origin);
+    return callback(null, false);
   },
-
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "Origin"],
+  exposedHeaders: ["Content-Range", "X-Content-Range"],
+  maxAge: 86400,
 };
 
+// Enable CORS & Preflight
 app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
+
+// Explicit preflight fallback handler to guarantee preflight never fails
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, X-Requested-With, Accept, Origin"
+    );
+  }
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(200);
+  }
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 const uploadsDir = path.resolve(__dirname, '../uploads');
 app.use('/uploads', express.static(uploadsDir));
