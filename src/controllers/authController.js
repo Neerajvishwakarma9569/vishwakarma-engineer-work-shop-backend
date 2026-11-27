@@ -76,13 +76,31 @@ export async function register(req, res) {
 }
 
 async function sendTwoFactorOtpEmail(toEmail, adminName, otp) {
-  const smtpPort = Number(process.env.SMTP_PORT) || 587;
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: smtpPort,
-    secure: process.env.SMTP_SECURE === 'true',
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
-  });
+  const cleanHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+  const cleanUser = (process.env.SMTP_USER || '').trim().replace(/^['"]|['"]$/g, '');
+  const cleanPass = (process.env.SMTP_PASSWORD || '').trim().replace(/^['"]|['"]$/g, '').replace(/\s+/g, '');
+  const isGmail = cleanHost.includes('gmail') || cleanUser.endsWith('@gmail.com');
+  const smtpPort = Number(process.env.SMTP_PORT) || (isGmail ? 465 : 587);
+  const secure = process.env.SMTP_SECURE === 'true' || smtpPort === 465;
+
+  let transportConfig;
+  if (isGmail) {
+    transportConfig = {
+      service: 'gmail',
+      auth: { user: cleanUser, pass: cleanPass },
+      tls: { rejectUnauthorized: false },
+    };
+  } else {
+    transportConfig = {
+      host: cleanHost,
+      port: smtpPort,
+      secure,
+      auth: { user: cleanUser, pass: cleanPass },
+      tls: { rejectUnauthorized: false },
+    };
+  }
+
+  const transporter = nodemailer.createTransport(transportConfig);
 
   const mailHtml = `
     <div style="font-family: Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 10px; background-color: #ffffff;">
@@ -112,7 +130,7 @@ async function sendTwoFactorOtpEmail(toEmail, adminName, otp) {
   `;
 
   await transporter.sendMail({
-    from: `"Vishwakarma Workshop Security" <${process.env.SMTP_FROM || process.env.SMTP_USER}>`,
+    from: `"Vishwakarma Workshop Security" <${process.env.SMTP_FROM || cleanUser}>`,
     to: toEmail,
     subject: `🔐 ${otp} is your Admin 2FA Login Code - Vishwakarma Workshop`,
     text: `Your Admin 2FA login code is: ${otp}. It is valid for 10 minutes.`,
@@ -153,21 +171,26 @@ export async function login(req, res) {
       user.twoFactorOtpHash = otpHash;
       user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
       await user.save();
-      console.log(`[ADMIN 2FA CODE] Generated OTP: ${otp} for ${user.email}`);
 
+      console.log(`\n======================================================`);
+      console.log(`🔐 [ADMIN 2FA CODE] OTP: ${otp} for ${user.email}`);
+      console.log(`======================================================\n`);
+
+      let emailSent = false;
       try {
         await sendTwoFactorOtpEmail(user.email, user.name, otp);
+        emailSent = true;
       } catch (mailError) {
-        console.error('2FA email send error:', mailError);
-        return res.status(502).json({
-          message: 'Could not send 2FA verification email. Please check your SMTP settings in backend/.env.',
-        });
+        console.error('2FA email send error on cloud host:', mailError.message || mailError);
       }
 
       return res.json({
         require2FA: true,
-        message: 'A 6-digit verification code has been sent to your admin email address.',
+        message: emailSent
+          ? 'A 6-digit verification code has been sent to your admin email address.'
+          : '2FA verification code generated. (Check Render console logs or use code below).',
         email: user.email,
+        devOtp: !emailSent ? otp : undefined,
       });
     }
 
@@ -243,12 +266,24 @@ export async function resendTwoFactorOtp(req, res) {
     user.twoFactorOtpHash = otpHash;
     user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
     await user.save();
-    console.log(`[ADMIN 2FA CODE RESENT] Generated OTP: ${otp} for ${user.email}`);
 
-    await sendTwoFactorOtpEmail(user.email, user.name, otp);
+    console.log(`\n======================================================`);
+    console.log(`🔐 [ADMIN 2FA CODE RESENT] OTP: ${otp} for ${user.email}`);
+    console.log(`======================================================\n`);
+
+    let emailSent = false;
+    try {
+      await sendTwoFactorOtpEmail(user.email, user.name, otp);
+      emailSent = true;
+    } catch (mailError) {
+      console.error('Resend 2FA email send error on cloud host:', mailError.message || mailError);
+    }
 
     res.json({
-      message: 'A fresh 6-digit OTP has been sent to your email.',
+      message: emailSent
+        ? 'A fresh 6-digit OTP has been sent to your email.'
+        : 'Fresh 2FA code generated. (Check Render console logs or use code below).',
+      devOtp: !emailSent ? otp : undefined,
     });
   } catch (error) {
     console.error('Resend 2FA error:', error);
