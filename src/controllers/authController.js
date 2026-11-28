@@ -172,20 +172,21 @@ export async function login(req, res) {
       user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
       await user.save();
 
-      console.log(`\n======================================================`);
-      console.log(`🔐 [ADMIN 2FA CODE] OTP: ${otp} for ${user.email}`);
-      console.log(`======================================================\n`);
-
-      // Asynchronous non-blocking email dispatch so admin login responds in ~100ms!
-      sendTwoFactorOtpEmail(user.email, user.name, otp)
-        .then(() => console.log(`✓ 2FA email delivered to ${user.email}`))
-        .catch((mailError) => console.error('2FA email send error on cloud host:', mailError.message || mailError));
+      // Dispatch 2FA code directly to admin's email
+      try {
+        await sendTwoFactorOtpEmail(user.email, user.name, otp);
+        console.log(`✓ 2FA verification email delivered to ${user.email}`);
+      } catch (mailError) {
+        console.error('2FA email send error:', mailError.message || mailError);
+        return res.status(500).json({
+          message: 'Could not send verification OTP to admin email. Please check internet connection and email settings.',
+        });
+      }
 
       return res.json({
         require2FA: true,
-        message: 'A 6-digit verification code has been sent to your admin email address.',
+        message: `A 6-digit verification code has been sent to your email (${user.email}). Please enter it to complete sign in.`,
         email: user.email,
-        devOtp: otp,
       });
     }
 
@@ -262,18 +263,19 @@ export async function resendTwoFactorOtp(req, res) {
     user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
     await user.save();
 
-    console.log(`\n======================================================`);
-    console.log(`🔐 [ADMIN 2FA CODE RESENT] OTP: ${otp} for ${user.email}`);
-    console.log(`======================================================\n`);
-
-    // Asynchronous non-blocking email dispatch so resend responds in ~100ms!
-    sendTwoFactorOtpEmail(user.email, user.name, otp)
-      .then(() => console.log(`✓ Resend 2FA email delivered to ${user.email}`))
-      .catch((mailError) => console.error('Resend 2FA email send error on cloud host:', mailError.message || mailError));
+    // Dispatch 2FA code directly to admin's email
+    try {
+      await sendTwoFactorOtpEmail(user.email, user.name, otp);
+      console.log(`✓ Resend 2FA email delivered to ${user.email}`);
+    } catch (mailError) {
+      console.error('Resend 2FA email send error:', mailError.message || mailError);
+      return res.status(500).json({
+        message: 'Could not send verification OTP to email. Please try again.',
+      });
+    }
 
     res.json({
-      message: 'A fresh 6-digit OTP has been sent to your email.',
-      devOtp: otp,
+      message: `A fresh 6-digit verification code has been sent to your email (${user.email}).`,
     });
   } catch (error) {
     console.error('Resend 2FA error:', error);
