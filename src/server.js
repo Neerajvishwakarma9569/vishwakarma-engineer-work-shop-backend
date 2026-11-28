@@ -139,4 +139,15 @@ app.use((err, _req, res, _next) => {
 
 const PORT = process.env.PORT || 5001;
 await connectDB();
-app.listen(PORT, () => console.log(`API running on http://localhost:${PORT}`));
+app.listen(PORT, () => {
+  console.log(`API running on http://localhost:${PORT}`);
+
+  // Auto Keep-Alive: Ping itself every 9 minutes to eliminate Render Free Tier cold starts
+  const BACKEND_URL = process.env.RENDER_EXTERNAL_URL || 'https://vishwakarma-engineer-work-shop-backend.onrender.com';
+  setInterval(() => {
+    fetch(`${BACKEND_URL}/api/health`)
+      .then((r) => r.json())
+      .then((d) => console.log('✓ Render keep-alive ping:', d.status))
+      .catch(() => {});
+  }, 9 * 60 * 1000);
+});
