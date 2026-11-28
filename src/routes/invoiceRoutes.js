@@ -6,6 +6,18 @@ import {
   getInvoiceById,
   downloadInvoicePDF,
   adminGetAllInvoices,
+  adminGetBillingDashboard,
+  adminCreateManualInvoice,
+  adminRecordInvoicePayment,
+  adminIssueCreditNote,
+  adminGetCreditNotes,
+  adminDownloadCreditNotePDF,
+  adminGetCustomerDirectory,
+  adminGetCustomerBillingHistory,
+  adminGetBillingReports,
+  getBusinessSettings,
+  updateBusinessSettings,
+  adminShareInvoice,
   adminGenerateInvoiceForOrder,
   adminGenerateMissingInvoices,
   adminDeleteInvoice,
@@ -32,20 +44,50 @@ router.get('/:id', protect, getInvoiceById);
 // Delete invoice by ID (Admin only)
 router.delete('/:id', protect, adminOnly, adminDeleteInvoice);
 
-// ================= ADMIN INVOICE MANAGEMENT ROUTES =================
+// ================= ADMIN BILLING & INVOICE MANAGEMENT ROUTES =================
 export const adminInvoiceRouter = Router();
 adminInvoiceRouter.use(protect, adminOnly);
 
-// View all invoices with search & filters
+// 1. Dashboard & Analytics
+adminInvoiceRouter.get('/dashboard', adminGetBillingDashboard);
+
+// 2. Business GST & Invoice Settings
+adminInvoiceRouter.get('/settings', getBusinessSettings);
+adminInvoiceRouter.put('/settings', updateBusinessSettings);
+
+// 3. Customer Directory & Ledger
+adminInvoiceRouter.get('/customers', adminGetCustomerDirectory);
+adminInvoiceRouter.get('/customers/:phone/history', adminGetCustomerBillingHistory);
+
+// 4. Reports & Tax Exports (GSTR-1, Sales Summary, CSV)
+adminInvoiceRouter.get('/reports', adminGetBillingReports);
+
+// 5. Credit Notes Management
+adminInvoiceRouter.get('/credit-notes', adminGetCreditNotes);
+adminInvoiceRouter.get('/credit-notes/:id/pdf', adminDownloadCreditNotePDF);
+
+// 6. View all invoices with search, filters & pagination
 adminInvoiceRouter.get('/', adminGetAllInvoices);
 
-// Generate invoice manually for an order
+// 7. Create Manual / Counter POS Bill
+adminInvoiceRouter.post('/create-bill', adminCreateManualInvoice);
+
+// 8. Record Payment (Advance, Partial, Full) against an Invoice
+adminInvoiceRouter.post('/:id/record-payment', adminRecordInvoicePayment);
+
+// 9. Issue Credit Note against an Invoice
+adminInvoiceRouter.post('/:id/credit-note', adminIssueCreditNote);
+
+// 10. Share Invoice via WhatsApp
+adminInvoiceRouter.post('/:id/share', adminShareInvoice);
+
+// 11. Generate invoice for an online order manually
 adminInvoiceRouter.post('/generate/:orderId', adminGenerateInvoiceForOrder);
 
-// Batch generate missing invoices for existing eligible orders
+// 12. Batch generate missing invoices for eligible orders
 adminInvoiceRouter.post('/generate-missing', adminGenerateMissingInvoices);
 
-// Permanently delete invoice from database
+// 13. Permanently delete invoice from database
 adminInvoiceRouter.delete('/:id', adminDeleteInvoice);
 
 export default router;
