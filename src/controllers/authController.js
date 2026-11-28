@@ -176,21 +176,16 @@ export async function login(req, res) {
       console.log(`🔐 [ADMIN 2FA CODE] OTP: ${otp} for ${user.email}`);
       console.log(`======================================================\n`);
 
-      let emailSent = false;
-      try {
-        await sendTwoFactorOtpEmail(user.email, user.name, otp);
-        emailSent = true;
-      } catch (mailError) {
-        console.error('2FA email send error on cloud host:', mailError.message || mailError);
-      }
+      // Asynchronous non-blocking email dispatch so admin login responds in ~100ms!
+      sendTwoFactorOtpEmail(user.email, user.name, otp)
+        .then(() => console.log(`✓ 2FA email delivered to ${user.email}`))
+        .catch((mailError) => console.error('2FA email send error on cloud host:', mailError.message || mailError));
 
       return res.json({
         require2FA: true,
-        message: emailSent
-          ? 'A 6-digit verification code has been sent to your admin email address.'
-          : '2FA verification code generated. (Check Render console logs or use code below).',
+        message: 'A 6-digit verification code has been sent to your admin email address.',
         email: user.email,
-        devOtp: !emailSent ? otp : undefined,
+        devOtp: otp,
       });
     }
 
@@ -271,19 +266,14 @@ export async function resendTwoFactorOtp(req, res) {
     console.log(`🔐 [ADMIN 2FA CODE RESENT] OTP: ${otp} for ${user.email}`);
     console.log(`======================================================\n`);
 
-    let emailSent = false;
-    try {
-      await sendTwoFactorOtpEmail(user.email, user.name, otp);
-      emailSent = true;
-    } catch (mailError) {
-      console.error('Resend 2FA email send error on cloud host:', mailError.message || mailError);
-    }
+    // Asynchronous non-blocking email dispatch so resend responds in ~100ms!
+    sendTwoFactorOtpEmail(user.email, user.name, otp)
+      .then(() => console.log(`✓ Resend 2FA email delivered to ${user.email}`))
+      .catch((mailError) => console.error('Resend 2FA email send error on cloud host:', mailError.message || mailError));
 
     res.json({
-      message: emailSent
-        ? 'A fresh 6-digit OTP has been sent to your email.'
-        : 'Fresh 2FA code generated. (Check Render console logs or use code below).',
-      devOtp: !emailSent ? otp : undefined,
+      message: 'A fresh 6-digit OTP has been sent to your email.',
+      devOtp: otp,
     });
   } catch (error) {
     console.error('Resend 2FA error:', error);

@@ -5,23 +5,52 @@ import { uploadMedia, destroyMedia } from '../utils/uploadImage.js';
 const getImageFiles = (files = {}) => [...(files.images || []), ...(files.image || [])];
 
 export async function getProducts(req, res) {
-  const filter = {};
-  if (req.query.category) filter.category = req.query.category;
-  if (req.query.featured === 'true') filter.featured = true;
-  if (req.query.search) {
-    const s = req.query.search.trim();
-    if (s) {
-      const searchRegex = { $regex: s, $options: 'i' };
-      filter.$or = [
-        { name: searchRegex },
-        { category: searchRegex },
-        { description: searchRegex },
-        { usedMaterials: searchRegex },
-      ];
+  try {
+    const conditions = [];
+
+    if (req.query.category) {
+      const rawCat = req.query.category.trim();
+      if (rawCat && rawCat.toLowerCase() !== 'all') {
+        const words = rawCat.split(/[\s&,/]+/).filter((w) => w.length > 2);
+        if (words.length > 1) {
+          conditions.push({
+            $or: [
+              { category: { $regex: rawCat, $options: 'i' } },
+              ...words.map((w) => ({ category: { $regex: w, $options: 'i' } })),
+            ],
+          });
+        } else {
+          conditions.push({ category: { $regex: rawCat, $options: 'i' } });
+        }
+      }
     }
+
+    if (req.query.featured === 'true') {
+      conditions.push({ featured: true });
+    }
+
+    if (req.query.search) {
+      const s = req.query.search.trim();
+      if (s) {
+        const searchRegex = { $regex: s, $options: 'i' };
+        conditions.push({
+          $or: [
+            { name: searchRegex },
+            { category: searchRegex },
+            { description: searchRegex },
+            { usedMaterials: searchRegex },
+          ],
+        });
+      }
+    }
+
+    const finalQuery = conditions.length > 0 ? { $and: conditions } : {};
+    const products = await Product.find(finalQuery).sort({ createdAt: -1 });
+    res.json(products);
+  } catch (err) {
+    console.error('getProducts error:', err);
+    res.status(500).json({ message: 'Could not load products.' });
   }
-  const products = await Product.find(filter).sort({ createdAt: -1 });
-  res.json(products);
 }
 
 export async function getProduct(req, res) {
