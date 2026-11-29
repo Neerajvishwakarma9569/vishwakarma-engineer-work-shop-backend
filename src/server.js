@@ -113,7 +113,7 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '1mb' }));
 const uploadsDir = path.resolve(__dirname, '../uploads');
 app.use('/uploads', express.static(uploadsDir));
-app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'Vishwakarma Engineer Workshop API' }));
+app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'Vishwakarma Engineer Workshop API', version: '2.5.0-resend' }));
 app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
