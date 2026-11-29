@@ -122,3 +122,100 @@ export async function useMaterial(req, res) {
     return res.status(500).json({ message: 'Could not record material usage.' });
   }
 }
+
+export async function updateMaterial(req, res) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid material ID.' });
+    }
+
+    const record = await MaterialInventory.findById(req.params.id);
+    if (!record) {
+      return res.status(404).json({ message: 'Material not found.' });
+    }
+
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ message: 'Material name cannot be empty.' });
+      record.name = name;
+    }
+
+    if (req.body.materialType !== undefined) {
+      const materialType = String(req.body.materialType).trim();
+      if (!materialType) return res.status(400).json({ message: 'Material type cannot be empty.' });
+      record.materialType = materialType;
+    }
+
+    if (req.body.company !== undefined) {
+      record.company = String(req.body.company).trim();
+    }
+
+    if (req.body.sizeOrSpecification !== undefined) {
+      record.sizeOrSpecification = String(req.body.sizeOrSpecification).trim();
+    }
+
+    if (req.body.unit !== undefined) {
+      const unit = String(req.body.unit).trim();
+      if (!unit) return res.status(400).json({ message: 'Unit cannot be empty.' });
+      record.unit = unit;
+    }
+
+    if (req.body.purchasedQuantity !== undefined) {
+      const qty = Number(req.body.purchasedQuantity);
+      if (Number.isFinite(qty) && qty >= 0) {
+        record.purchasedQuantity = roundQuantity(qty);
+      }
+    }
+
+    if (req.body.usedQuantity !== undefined) {
+      const used = Number(req.body.usedQuantity);
+      if (Number.isFinite(used) && used >= 0) {
+        record.usedQuantity = roundQuantity(used);
+      }
+    }
+
+    // Direct update for remainingQuantity so admin can correct current stock instantly
+    if (req.body.remainingQuantity !== undefined) {
+      const remaining = Number(req.body.remainingQuantity);
+      if (Number.isFinite(remaining) && remaining >= 0) {
+        record.remainingQuantity = roundQuantity(remaining);
+      }
+    } else if (req.body.purchasedQuantity !== undefined && req.body.usedQuantity !== undefined) {
+      record.remainingQuantity = Math.max(0, roundQuantity(record.purchasedQuantity - record.usedQuantity));
+    }
+
+    if (req.body.purchaseCost !== undefined) {
+      const cost = Number(req.body.purchaseCost);
+      if (Number.isFinite(cost) && cost >= 0) {
+        record.purchaseCost = roundMoney(cost);
+      }
+    }
+
+    await record.save();
+    return res.json({ message: 'Material updated successfully.', record });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'A matching material with this name, brand and size already exists.' });
+    }
+    console.error('Update material error:', error);
+    return res.status(500).json({ message: 'Could not update material.' });
+  }
+}
+
+export async function deleteMaterial(req, res) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid material ID.' });
+    }
+
+    const record = await MaterialInventory.findByIdAndDelete(req.params.id);
+    if (!record) {
+      return res.status(404).json({ message: 'Material not found.' });
+    }
+
+    return res.json({ message: `Material '${record.name}' deleted successfully.` });
+  } catch (error) {
+    console.error('Delete material error:', error);
+    return res.status(500).json({ message: 'Could not delete material.' });
+  }
+}
