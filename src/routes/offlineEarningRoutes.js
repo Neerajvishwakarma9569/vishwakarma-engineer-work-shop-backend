@@ -5,6 +5,7 @@ import {
   createOfflineEarning,
   deleteOfflineEarning,
   listOfflineEarnings,
+  updateOfflineEarning,
 } from '../controllers/offlineEarningController.js';
 
 const router = Router();
@@ -12,6 +13,8 @@ const router = Router();
 router.use(protect, adminOnly);
 router.get('/', listOfflineEarnings);
 router.post('/', createOfflineEarning);
+router.put('/:id', updateOfflineEarning);
+router.patch('/:id', updateOfflineEarning);
 router.post('/:id/payments', addOfflinePayment);
 router.delete('/:id', deleteOfflineEarning);
 

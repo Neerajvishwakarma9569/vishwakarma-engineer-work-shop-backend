@@ -56,6 +56,12 @@ export async function createOfflineEarning(req, res) {
     const quantity = Number(req.body.quantity);
     const labourCost = Number(req.body.labourCost || 0);
     const otherCost = Number(req.body.otherCost || 0);
+    const deliveryDate = req.body.deliveryDate ? parseDate(req.body.deliveryDate) : null;
+    const height = String(req.body.height || '').trim();
+    const width = String(req.body.width || '').trim();
+    const deliveryStatus = ['pending', 'in-progress', 'ready', 'delivered'].includes(req.body.deliveryStatus)
+      ? req.body.deliveryStatus
+      : 'pending';
     const tracksPayments = req.body.saleAmount !== undefined && req.body.saleAmount !== '';
     const saleAmount = tracksPayments ? Number(req.body.saleAmount) : null;
     const advancePaid = tracksPayments ? Number(req.body.advancePaid || 0) : 0;
@@ -119,12 +125,16 @@ export async function createOfflineEarning(req, res) {
 
     const record = await OfflineEarning.create({
       saleDate,
+      deliveryDate,
       productName,
       customerName,
       phone,
       secondaryPhone,
       customerEmail,
       customerAddress,
+      height,
+      width,
+      deliveryStatus,
       quantity,
       saleAmount: roundedSaleAmount,
       advancePaid: roundedAdvance,
@@ -226,24 +236,120 @@ export async function addOfflinePayment(req, res) {
   }
 }
 
+export async function updateOfflineEarning(req, res) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid offline client record ID.' });
+    }
+    const existing = await OfflineEarning.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ message: 'Offline client record not found.' });
+    }
+
+    const saleDate = req.body.saleDate ? parseDate(req.body.saleDate) : existing.saleDate;
+    const deliveryDate = req.body.deliveryDate !== undefined
+      ? (req.body.deliveryDate ? parseDate(req.body.deliveryDate) : null)
+      : existing.deliveryDate;
+    const productName = req.body.productName !== undefined ? String(req.body.productName).trim() : existing.productName;
+    const customerName = req.body.customerName !== undefined ? String(req.body.customerName).trim() : existing.customerName;
+    const phone = req.body.phone !== undefined ? String(req.body.phone).trim() : existing.phone;
+    const secondaryPhone = req.body.secondaryPhone !== undefined ? String(req.body.secondaryPhone).trim() : existing.secondaryPhone;
+    const customerEmail = req.body.customerEmail !== undefined ? String(req.body.customerEmail).trim().toLowerCase() : existing.customerEmail;
+    const customerAddress = req.body.customerAddress !== undefined ? String(req.body.customerAddress).trim() : existing.customerAddress;
+    const height = req.body.height !== undefined ? String(req.body.height).trim() : (existing.height || '');
+    const width = req.body.width !== undefined ? String(req.body.width).trim() : (existing.width || '');
+    const deliveryStatus = ['pending', 'in-progress', 'ready', 'delivered'].includes(req.body.deliveryStatus)
+      ? req.body.deliveryStatus
+      : (existing.deliveryStatus || 'pending');
+
+    const quantity = req.body.quantity !== undefined ? Number(req.body.quantity) : existing.quantity;
+    const labourCost = req.body.labourCost !== undefined ? Number(req.body.labourCost) : existing.labourCost;
+    const otherCost = req.body.otherCost !== undefined ? Number(req.body.otherCost) : existing.otherCost;
+    const note = req.body.note !== undefined ? String(req.body.note).trim() : existing.note;
+
+    if (!productName || !Number.isInteger(quantity) || quantity < 1 ||
+        !Number.isFinite(labourCost) || labourCost < 0 ||
+        !Number.isFinite(otherCost) || otherCost < 0) {
+      return res.status(400).json({ message: 'Enter valid product name, quantity and costs.' });
+    }
+
+    let materials = existing.materials;
+    let materialCost = existing.materialCost;
+    if (Array.isArray(req.body.materials)) {
+      materials = [];
+      materialCost = 0;
+      for (const material of req.body.materials) {
+        const name = String(material.name || '').trim();
+        const unit = String(material.unit || '').trim();
+        const materialQuantity = Number(material.quantity);
+        const cost = Number(material.cost);
+        if (!name || !Number.isFinite(materialQuantity) || materialQuantity < 0 ||
+            !Number.isFinite(cost) || cost < 0) {
+          return res.status(400).json({ message: 'Enter valid name, quantity and cost for every material.' });
+        }
+        if (materialQuantity === 0 && cost === 0) continue;
+        materials.push({ name, quantity: materialQuantity, unit, cost });
+        materialCost += cost;
+      }
+      materialCost = roundMoney(materialCost);
+    }
+
+    let saleAmount = existing.saleAmount;
+    if (req.body.saleAmount !== undefined && req.body.saleAmount !== null && req.body.saleAmount !== '') {
+      saleAmount = roundMoney(Number(req.body.saleAmount));
+      if (!Number.isFinite(saleAmount) || saleAmount <= 0) {
+        return res.status(400).json({ message: 'Enter a valid total sale amount.' });
+      }
+    }
+
+    const cashReceived = existing.cashReceived;
+    const totalCost = roundMoney(materialCost + labourCost + otherCost);
+    const profit = roundMoney(cashReceived - totalCost);
+    const paymentStatus = (saleAmount !== null && saleAmount !== undefined)
+      ? getPaymentStatus(saleAmount, cashReceived)
+      : existing.paymentStatus;
+
+    existing.saleDate = saleDate || existing.saleDate;
+    existing.deliveryDate = deliveryDate;
+    existing.productName = productName;
+    existing.customerName = customerName;
+    existing.phone = phone;
+    existing.secondaryPhone = secondaryPhone;
+    existing.customerEmail = customerEmail;
+    existing.customerAddress = customerAddress;
+    existing.height = height;
+    existing.width = width;
+    existing.deliveryStatus = deliveryStatus;
+    existing.quantity = quantity;
+    existing.saleAmount = saleAmount;
+    existing.materials = materials;
+    existing.materialCost = materialCost;
+    existing.labourCost = roundMoney(labourCost);
+    existing.otherCost = roundMoney(otherCost);
+    existing.profit = profit;
+    existing.paymentStatus = paymentStatus;
+    existing.note = note;
+
+    await existing.save();
+
+    return res.json({
+      message: 'Client project record updated successfully.',
+      record: existing,
+    });
+  } catch (error) {
+    console.error('Update offline client record error:', error);
+    return res.status(500).json({ message: 'Could not update client record.' });
+  }
+}
+
 export async function deleteOfflineEarning(req, res) {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(400).json({ message: 'Invalid offline earning ID.' });
     }
-    const existing = await OfflineEarning.findById(req.params.id);
-    if (!existing) return res.status(404).json({ message: 'Offline earning record not found.' });
-    if (existing.saleAmount !== null &&
-        existing.saleAmount !== undefined &&
-        existing.paymentStatus !== 'paid') {
-      return res.status(409).json({
-        message: 'Client details can be deleted only after the full payment is received.',
-        balanceDue: existing.balanceDue,
-      });
-    }
     const record = await OfflineEarning.findByIdAndDelete(req.params.id);
-    if (!record) return res.status(404).json({ message: 'Offline earning record not found.' });
-    return res.json({ message: 'Offline earning record deleted.' });
+    if (!record) return res.status(404).json({ message: 'Offline client record not found.' });
+    return res.json({ message: 'Client project record deleted successfully.' });
   } catch (error) {
     console.error('Delete offline earning error:', error);
     return res.status(500).json({ message: 'Could not delete offline earning record.' });
