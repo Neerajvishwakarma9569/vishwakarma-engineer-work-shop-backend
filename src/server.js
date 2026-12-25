@@ -11,6 +11,7 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 import express from 'express';
 import cors from 'cors';
 import connectDB from './config/db.js';
+import { ensurePermanentAdmins } from './config/admins.js';
 import authRoutes from './routes/authRoutes.js';
 import productRoutes from './routes/productRoutes.js';
 import orderRoutes, { adminOrderRouter } from './routes/orderRoutes.js';
@@ -18,10 +19,8 @@ import enquiryRoutes from './routes/enquiryRoutes.js';
 import workerRoutes from './routes/workerRoutes.js';
 import offlineEarningRoutes from './routes/offlineEarningRoutes.js';
 import materialInventoryRoutes from './routes/materialInventoryRoutes.js';
-import reviewRoutes, { adminReviewRouter } from './routes/reviewRoutes.js';
 import invoiceRoutes, { adminInvoiceRouter } from './routes/invoiceRoutes.js';
 import quotationRoutes from './routes/quotationRoutes.js';
-import shareRoutes, { adminShareRouter } from './routes/shareRoutes.js';
 import returnRefundRoutes from './routes/returnRefundRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 
@@ -122,13 +121,9 @@ app.use('/api/enquiries', enquiryRoutes);
 app.use('/api/workers', workerRoutes);
 app.use('/api/offline-earnings', offlineEarningRoutes);
 app.use('/api/material-inventory', materialInventoryRoutes);
-app.use('/api', reviewRoutes);
-app.use('/api/admin/reviews', adminReviewRouter);
 app.use('/api/invoices', invoiceRoutes);
 app.use('/api/admin/invoices', adminInvoiceRouter);
 app.use('/api/quotations', quotationRoutes);
-app.use('/api/shares', shareRoutes);
-app.use('/api/admin/shares', adminShareRouter);
 app.use('/api', returnRefundRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use((err, _req, res, _next) => {
@@ -139,6 +134,7 @@ app.use((err, _req, res, _next) => {
 
 const PORT = process.env.PORT || 5001;
 await connectDB();
+await ensurePermanentAdmins();
 app.listen(PORT, () => {
   console.log(`API running on http://localhost:${PORT}`);
 

@@ -21,13 +21,6 @@ const productSchema = new mongoose.Schema(
     videoPublicId: { type: String, default: "" },
     featured: { type: Boolean, default: false },
     stock: { type: Number, default: 0, min: 0 },
-    averageRating: { type: Number, default: 0, min: 0, max: 5 },
-    reviewCount: { type: Number, default: 0, min: 0 },
-    shareCount: { type: Number, default: 0, min: 0 },
-    materialQualityAvg: { type: Number, default: 0, min: 0, max: 5 },
-    finishingQualityAvg: { type: Number, default: 0, min: 0, max: 5 },
-    designQualityAvg: { type: Number, default: 0, min: 0, max: 5 },
-    deliveryExperienceAvg: { type: Number, default: 0, min: 0, max: 5 },
   },
   { timestamps: true },
 );

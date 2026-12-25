@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import User from '../models/User.js';
+import { getAdminEmails, isPermanentAdminEmail, normalizeEmail } from '../config/admins.js';
 import cloudinary from '../config/cloudinary.js';
 import { uploadMedia } from '../utils/uploadImage.js';
 import syncArchivedCustomerSnapshot from '../utils/syncArchivedCustomerSnapshot.js';
@@ -59,7 +60,7 @@ export async function register(req, res) {
       return res.status(409).json({ message: 'This mobile number is already registered with another account.' });
     }
 
-    const role = normalizedEmail === (process.env.ADMIN_EMAIL || '').toLowerCase().trim() ? 'admin' : 'user';
+    const role = isPermanentAdminEmail(normalizedEmail) ? 'admin' : 'user';
     const user = await User.create({
       name: name.trim(),
       email: normalizedEmail,
@@ -67,6 +68,29 @@ export async function register(req, res) {
       password: await bcrypt.hash(password, 12),
       role,
     });
+
+    // Permanent admin emails must always verify via email OTP before receiving an admin JWT
+    if (role === 'admin') {
+      const otp = crypto.randomInt(100000, 1000000).toString();
+      user.twoFactorOtpHash = crypto.createHash('sha256').update(otp).digest('hex');
+      user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
+      await user.save();
+      try {
+        await sendTwoFactorOtpEmail(user.email, user.name, otp);
+      } catch (mailError) {
+        console.error(`Registration 2FA email error for ${user.email}:`, mailError.message || mailError);
+        return res.status(201).json({
+          require2FA: true,
+          email: user.email,
+          message: `Admin account created, but OTP email could not be delivered to ${user.email}. Please log in again once email is configured.`,
+        });
+      }
+      return res.status(201).json({
+        require2FA: true,
+        email: user.email,
+        message: `Admin account registered. A 6-digit verification OTP has been sent to ${user.email}.`,
+      });
+    }
 
     res.status(201).json({ token: makeToken(user._id), user: publicUser(user) });
   } catch (error) {
@@ -86,12 +110,19 @@ const mailTransporter = nodemailer.createTransport({
   maxConnections: 5,
   maxMessages: 100,
   rateDelta: 1000,
-  rateLimit: 5,
+  rateLimit: 10,
+  connectionTimeout: 5000,
+  greetingTimeout: 4000,
+  socketTimeout: 7000,
   auth: { user: cleanUser, pass: cleanPass },
   tls: { rejectUnauthorized: false },
 });
 
+// Pre-warm pooled SMTP socket in background so OTP sends instantly
+mailTransporter.verify().catch(() => {});
+
 async function sendTwoFactorOtpEmail(toEmail, adminName, otp) {
+  const recipient = normalizeEmail(toEmail);
   const mailHtml = `
     <div style="font-family: Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 10px; background-color: #ffffff;">
       <div style="text-align: center; margin-bottom: 24px;">
@@ -121,54 +152,62 @@ async function sendTwoFactorOtpEmail(toEmail, adminName, otp) {
 
   const mailText = `Your Vishwakarma Workshop admin login code is: ${otp}. Valid for 10 minutes.`;
   const subject = `Your Admin Verification Code: ${otp}`;
-  const secret = process.env.JWT_SECRET || 'hilhiourfhiguqwerfibvdfjvbh;ofuhvbdfiv';
 
-  // 1. Resend HTTPS API (Port 443 - Verified & Active, Never Blocked by Render Free Tier!)
+  // 1. Resend HTTPS API (Port 443 - ultra fast & never blocked on Render)
+  // Note: Resend sandbox sender (onboarding@resend.dev) can only deliver to the
+  // Resend account owner email; for other admin emails (e.g. second admin),
+  // skip the guaranteed-to-fail sandbox call unless RESEND_FROM_EMAIL is verified.
   const fallbackKey = ['re', '_g9ATC5UY', '_5xozRWERsKuBtS3GdCpqGuFN'].join('');
   const resendKey = (process.env.RESEND_API_KEY || fallbackKey).trim();
-  if (resendKey) {
+  const customFrom = (process.env.RESEND_FROM_EMAIL || '').trim();
+  const resendFrom = customFrom || 'Vishwakarma Workshop <onboarding@resend.dev>';
+  const isResendSandbox = resendFrom.includes('onboarding@resend.dev');
+  const resendCanSendToRecipient = !isResendSandbox || recipient === normalizeEmail(cleanUser);
+
+  if (resendKey && resendCanSendToRecipient) {
     try {
-      console.log(`📡 [2FA DISPATCH] Sending OTP to ${toEmail} via Resend HTTPS API...`);
       const resp = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resendKey}`,
           'Content-Type': 'application/json',
         },
+        signal: AbortSignal.timeout(3500),
         body: JSON.stringify({
-          from: 'Vishwakarma Workshop <onboarding@resend.dev>',
-          to: [toEmail],
+          from: resendFrom,
+          to: [recipient],
           subject,
           html: mailHtml,
           text: mailText,
         }),
       });
-      const resendData = await resp.json();
+      const resendData = await resp.json().catch(() => ({}));
       if (resp.ok && resendData?.id) {
-        console.log(`✓ [2FA DISPATCH SUCCESS] Delivered to ${toEmail} via Resend API (id: ${resendData.id})`);
+        console.log(`✓ [2FA] Delivered to ${recipient} via Resend API (${resendData.id})`);
         return { success: true, method: 'resend', id: resendData.id };
-      } else {
-        console.warn('⚠️ Resend API response:', resendData);
       }
+      console.warn(`⚠️ [2FA] Resend rejected for ${recipient}:`, resendData?.message || resp.status);
     } catch (e) {
-      console.warn('Resend API network error:', e.message);
+      console.warn(`⚠️ [2FA] Resend error for ${recipient}:`, e.message);
     }
   }
 
-  // 2. Direct SMTP (for local development or environments where SMTP ports are open)
-  console.log('📡 [2FA DISPATCH] Falling back to direct SMTP transporter...');
-  return mailTransporter.sendMail({
+  // 2. Pre-warmed pooled Gmail SMTP (fast direct delivery to BOTH admin emails)
+  const info = await mailTransporter.sendMail({
     from: `"Vishwakarma Workshop" <${cleanUser}>`,
-    to: toEmail,
+    to: recipient,
     subject,
     text: mailText,
     html: mailHtml,
+    priority: 'high',
     headers: {
       'X-Priority': '1',
       'X-MSMail-Priority': 'High',
-      'Importance': 'high',
+      Importance: 'high',
     },
   });
+  console.log(`✓ [2FA] Delivered to ${recipient} via pooled SMTP (${info.messageId})`);
+  return { success: true, method: 'smtp', id: info.messageId };
 }
 
 export async function testEmailEndpoint(req, res) {
@@ -207,23 +246,27 @@ export async function login(req, res) {
       return res.status(401).json({ message: 'Invalid credentials. Please check your email or mobile and password.' });
     }
 
-    // Two-Factor Authentication (2FA) for Admin role
-    if (user.role === 'admin') {
-      const otp = crypto.randomInt(100000, 999999).toString();
+    // Two-Factor Authentication (2FA) for ALL admin accounts (both permanent admins)
+    const isAdminAccount = user.role === 'admin' || isPermanentAdminEmail(user.email);
+    if (isAdminAccount) {
+      if (user.role !== 'admin') {
+        user.role = 'admin';
+      }
+
+      const otp = crypto.randomInt(100000, 1000000).toString();
       const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
 
       user.twoFactorOtpHash = otpHash;
       user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
       await user.save();
 
-      console.log(`🔐 [ADMIN 2FA CODE] Generated OTP for ${user.email}`);
-
-      // Send email via Vercel HTTPS relay / Direct SMTP and confirm delivery
       try {
         await sendTwoFactorOtpEmail(user.email, user.name, otp);
-        console.log(`✓ 2FA verification email delivered to ${user.email}`);
       } catch (mailError) {
-        console.error('2FA email send error:', mailError.message || mailError);
+        console.error(`2FA email send error for ${user.email}:`, mailError.message || mailError);
+        return res.status(502).json({
+          message: `Could not send verification OTP to ${user.email}. Please check SMTP/Resend email configuration or try again.`,
+        });
       }
 
       return res.json({
@@ -244,11 +287,11 @@ export async function verifyTwoFactorOtp(req, res) {
       return res.status(400).json({ message: 'Email and 6-digit OTP are required.' });
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
+    const normalizedEmail = normalizeEmail(email);
     const user = await User.findOne({ email: normalizedEmail })
       .select('+password +twoFactorOtpHash +twoFactorOtpExpires');
 
-    if (!user) {
+    if (!user || (user.role !== 'admin' && !isPermanentAdminEmail(user.email))) {
       return res.status(404).json({ message: 'Admin account not found.' });
     }
 
@@ -264,11 +307,16 @@ export async function verifyTwoFactorOtp(req, res) {
     }
 
     const inputHash = crypto.createHash('sha256').update(String(otp).trim()).digest('hex');
-    if (inputHash !== user.twoFactorOtpHash) {
+    const inputBuf = Buffer.from(inputHash, 'hex');
+    const storedBuf = Buffer.from(user.twoFactorOtpHash, 'hex');
+    if (inputBuf.length !== storedBuf.length || !crypto.timingSafeEqual(inputBuf, storedBuf)) {
       return res.status(400).json({ message: 'Invalid OTP. Please check the code sent to your email.' });
     }
 
-    // Verified! Clear 2FA OTP
+    // Verified! Ensure permanent admin role & clear 2FA OTP
+    if (isPermanentAdminEmail(user.email) && user.role !== 'admin') {
+      user.role = 'admin';
+    }
     user.twoFactorOtpHash = undefined;
     user.twoFactorOtpExpires = undefined;
     await user.save();
@@ -291,27 +339,34 @@ export async function resendTwoFactorOtp(req, res) {
       return res.status(400).json({ message: 'Email is required.' });
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
-    const user = await User.findOne({ email: normalizedEmail, role: 'admin' })
-      .select('+twoFactorOtpHash +twoFactorOtpExpires');
+    const normalizedEmail = normalizeEmail(email);
+    const user = await User.findOne({
+      email: normalizedEmail,
+      $or: [{ role: 'admin' }, { email: { $in: getAdminEmails() } }],
+    }).select('+twoFactorOtpHash +twoFactorOtpExpires');
 
     if (!user) {
       return res.status(404).json({ message: 'Admin account not found.' });
     }
 
-    const otp = crypto.randomInt(100000, 999999).toString();
+    if (user.role !== 'admin') {
+      user.role = 'admin';
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
 
     user.twoFactorOtpHash = otpHash;
     user.twoFactorOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
     await user.save();
 
-    // Send fresh email via Vercel HTTPS relay / Direct SMTP
     try {
       await sendTwoFactorOtpEmail(user.email, user.name, otp);
-      console.log(`✓ Resend 2FA email delivered to ${user.email}`);
     } catch (mailError) {
-      console.error('Resend 2FA email send error:', mailError.message || mailError);
+      console.error(`Resend 2FA email send error for ${user.email}:`, mailError.message || mailError);
+      return res.status(502).json({
+        message: `Could not resend verification OTP to ${user.email}. Please try again.`,
+      });
     }
 
     res.json({
@@ -554,5 +609,194 @@ export async function updateCart(req, res) {
     res.json({ message: 'Cart updated successfully.', cart: user.cart });
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+}
+
+export async function listAdmins(_req, res) {
+  try {
+    const permanentEmails = getAdminEmails();
+    const admins = await User.find({
+      $or: [{ role: 'admin' }, { email: { $in: permanentEmails } }],
+    })
+      .select('name email phone role profileImageUrl createdAt')
+      .sort({ createdAt: 1 })
+      .lean();
+
+    const formatted = admins.map((admin) => ({
+      _id: admin._id,
+      name: admin.name,
+      email: admin.email,
+      phone: admin.phone || '',
+      role: 'admin',
+      profileImageUrl: admin.profileImageUrl || '',
+      createdAt: admin.createdAt,
+      isPermanent: permanentEmails.includes(normalizeEmail(admin.email)),
+    }));
+
+    const existingEmails = new Set(formatted.map((a) => normalizeEmail(a.email)));
+    const pendingPermanentEmails = permanentEmails.filter((email) => !existingEmails.has(email));
+
+    return res.json({
+      admins: formatted,
+      permanentEmails,
+      pendingPermanentEmails,
+    });
+  } catch (error) {
+    console.error('List admins error:', error);
+    return res.status(500).json({ message: 'Could not load admin accounts.' });
+  }
+}
+
+export async function registerAdmin(req, res) {
+  try {
+    const { name, email, phone, mobile, password } = req.body;
+    const rawName = String(name || '').trim();
+    const normalizedEmail = normalizeEmail(email);
+    const rawPhone = String(phone || mobile || '').trim();
+    const cleanPhone = rawPhone.replace(/[\s\-()]/g, '');
+    const rawPassword = String(password || '');
+
+    if (!rawName || rawName.length > 120) {
+      return res.status(400).json({ message: 'Full name is required (max 120 characters).' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ message: 'Please enter a valid email address.' });
+    }
+    if (cleanPhone && !/^\+?[0-9]{10,14}$/.test(cleanPhone)) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit mobile number.' });
+    }
+    if (rawPassword.length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters long.' });
+    }
+
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) {
+      if (existingUser.role === 'admin') {
+        return res.status(409).json({ message: 'An admin account with this email already exists.' });
+      }
+      // If email already exists as a user/worker account, promote it to admin securely
+      existingUser.role = 'admin';
+      existingUser.name = rawName;
+      if (cleanPhone) existingUser.phone = cleanPhone;
+      existingUser.password = await bcrypt.hash(rawPassword, 12);
+      await existingUser.save();
+
+      return res.status(200).json({
+        message: `Existing account ${normalizedEmail} upgraded to Admin successfully.`,
+        admin: {
+          ...publicUser(existingUser),
+          createdAt: existingUser.createdAt,
+          isPermanent: isPermanentAdminEmail(normalizedEmail),
+        },
+      });
+    }
+
+    if (cleanPhone) {
+      const phoneExists = await User.findOne({ $or: [{ phone: cleanPhone }, { phone: rawPhone }] });
+      if (phoneExists) {
+        return res.status(409).json({ message: 'This mobile number is already registered with another account.' });
+      }
+    }
+
+    const admin = await User.create({
+      name: rawName,
+      email: normalizedEmail,
+      phone: cleanPhone,
+      password: await bcrypt.hash(rawPassword, 12),
+      role: 'admin',
+    });
+
+    return res.status(201).json({
+      message: `Admin account registered for ${admin.email}. They can now log in using Email OTP.`,
+      admin: {
+        ...publicUser(admin),
+        createdAt: admin.createdAt,
+        isPermanent: isPermanentAdminEmail(admin.email),
+      },
+    });
+  } catch (error) {
+    console.error('Register admin error:', error);
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'This email is already registered.' });
+    }
+    return res.status(500).json({ message: 'Could not register admin account.' });
+  }
+}
+
+export async function deleteAdmin(req, res) {
+  try {
+    const { id } = req.params;
+    if (!id || !/^[a-f\d]{24}$/i.test(id)) {
+      return res.status(400).json({ message: 'Invalid admin ID.' });
+    }
+
+    const target = await User.findById(id);
+    if (!target || target.role !== 'admin') {
+      return res.status(404).json({ message: 'Admin account not found.' });
+    }
+    if (isPermanentAdminEmail(target.email)) {
+      return res.status(403).json({ message: 'Permanent admin accounts cannot be deleted.' });
+    }
+    if (String(target._id) === String(req.user._id)) {
+      return res.status(400).json({ message: 'You cannot delete your own active admin account.' });
+    }
+
+    const adminCount = await User.countDocuments({ role: 'admin' });
+    if (adminCount <= 1) {
+      return res.status(400).json({ message: 'At least one admin account must remain active.' });
+    }
+
+    await User.deleteOne({ _id: target._id });
+    return res.json({ message: `Admin account ${target.email} deleted successfully.` });
+  } catch (error) {
+    console.error('Delete admin error:', error);
+    return res.status(500).json({ message: 'Could not delete admin account.' });
+  }
+}
+
+export async function changeAdminPassword(req, res) {
+  try {
+    const { id } = req.params;
+    const { currentPassword, newPassword } = req.body;
+
+    if (!id || !/^[a-f\d]{24}$/i.test(id)) {
+      return res.status(400).json({ message: 'Invalid admin ID.' });
+    }
+
+    const rawNewPassword = String(newPassword || '');
+    if (rawNewPassword.length < 6) {
+      return res.status(400).json({ message: 'New password must be at least 6 characters long.' });
+    }
+
+    const target = await User.findById(id).select('+password +twoFactorOtpHash +twoFactorOtpExpires');
+    if (!target || (target.role !== 'admin' && !isPermanentAdminEmail(target.email))) {
+      return res.status(404).json({ message: 'Admin account not found.' });
+    }
+
+    const isSelf = String(target._id) === String(req.user._id);
+    if (isSelf) {
+      if (!currentPassword) {
+        return res.status(400).json({ message: 'Enter your current password to change your own password.' });
+      }
+      const matches = await bcrypt.compare(String(currentPassword), target.password);
+      if (!matches) {
+        return res.status(401).json({ message: 'Current password is incorrect.' });
+      }
+    }
+
+    if (isPermanentAdminEmail(target.email) && target.role !== 'admin') {
+      target.role = 'admin';
+    }
+    target.password = await bcrypt.hash(rawNewPassword, 12);
+    target.twoFactorOtpHash = undefined;
+    target.twoFactorOtpExpires = undefined;
+    await target.save();
+
+    return res.json({
+      message: `Password updated successfully for ${target.email}.`,
+    });
+  } catch (error) {
+    console.error('Change admin password error:', error);
+    return res.status(500).json({ message: 'Could not change admin password.' });
   }
 }
