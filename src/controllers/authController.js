@@ -734,9 +734,6 @@ export async function deleteAdmin(req, res) {
     if (!target || target.role !== 'admin') {
       return res.status(404).json({ message: 'Admin account not found.' });
     }
-    if (isPermanentAdminEmail(target.email)) {
-      return res.status(403).json({ message: 'Permanent admin accounts cannot be deleted.' });
-    }
     if (String(target._id) === String(req.user._id)) {
       return res.status(400).json({ message: 'You cannot delete your own active admin account.' });
     }
